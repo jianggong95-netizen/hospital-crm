@@ -131,13 +131,13 @@ class FollowupTaskServiceTest {
     void triggerCreatesOneTaskPerActivePlan() {
         FollowupPlan first = plan("FP100001", 1);
         FollowupPlan second = plan("FP100002", 3);
-        when(planRepository.findByStatusAndTriggerTypeOrderByPlanNoAsc("active", "SERVICE_COMPLETED"))
+        when(planRepository.findByStatusAndTriggerTypeOrderByPriorityAscPlanNoAsc("active", "SERVICE_COMPLETED"))
                 .thenReturn(List.of(first, second));
         when(taskRepository.existsByPlanIdAndTriggerEventKey(any(), eq("EVT-1"))).thenReturn(false);
 
         Instant occurredAt = Instant.parse("2026-11-01T02:00:00Z");
         FollowupDtos.TriggerResult result = service.trigger(new FollowupDtos.TriggerRequest(
-                "SERVICE_COMPLETED", "EVT-1", CUSTOMER_ID, occurredAt));
+                "SERVICE_COMPLETED", "EVT-1", CUSTOMER_ID, occurredAt, null));
 
         assertThat(result.created()).isEqualTo(2);
         assertThat(result.skipped()).isZero();
@@ -148,12 +148,12 @@ class FollowupTaskServiceTest {
     @Test
     void triggerSkipsDuplicatedEvent() {
         FollowupPlan plan = plan("FP100001", 1);
-        when(planRepository.findByStatusAndTriggerTypeOrderByPlanNoAsc("active", "ORDER_PAID"))
+        when(planRepository.findByStatusAndTriggerTypeOrderByPriorityAscPlanNoAsc("active", "ORDER_PAID"))
                 .thenReturn(List.of(plan));
         when(taskRepository.existsByPlanIdAndTriggerEventKey(PLAN_ID, "EVT-1")).thenReturn(true);
 
         FollowupDtos.TriggerResult result = service.trigger(new FollowupDtos.TriggerRequest(
-                "ORDER_PAID", "EVT-1", CUSTOMER_ID, Instant.now()));
+                "ORDER_PAID", "EVT-1", CUSTOMER_ID, Instant.now(), null));
 
         assertThat(result.created()).isZero();
         assertThat(result.skipped()).isEqualTo(1);

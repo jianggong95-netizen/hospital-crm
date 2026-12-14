@@ -100,7 +100,10 @@ public final class FollowupDtos {
             UUID defaultAssigneeId,
             String defaultAssigneeName,
             String status,
-            String description
+            String description,
+            List<String> departmentCodes,
+            List<String> diseaseCodes,
+            Integer priority
     ) {
     }
 
@@ -112,7 +115,10 @@ public final class FollowupDtos {
             @NotNull Integer offsetDays,
             @NotBlank String channel,
             UUID defaultAssigneeId,
-            @Size(max = 500) String description
+            @Size(max = 500) String description,
+            List<String> departmentCodes,
+            List<String> diseaseCodes,
+            Integer priority
     ) {
     }
 
@@ -122,7 +128,10 @@ public final class FollowupDtos {
             @NotNull Integer offsetDays,
             @NotBlank String channel,
             UUID defaultAssigneeId,
-            @Size(max = 500) String description
+            @Size(max = 500) String description,
+            List<String> departmentCodes,
+            List<String> diseaseCodes,
+            Integer priority
     ) {
     }
 
@@ -187,7 +196,8 @@ public final class FollowupDtos {
             @NotBlank String triggerType,
             @NotBlank @Size(max = 120) String eventKey,
             @NotNull UUID customerId,
-            Instant occurredAt
+            Instant occurredAt,
+            Map<String, Object> payload
     ) {
     }
 

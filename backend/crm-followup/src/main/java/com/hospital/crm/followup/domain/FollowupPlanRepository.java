@@ -16,7 +16,7 @@ public interface FollowupPlanRepository extends JpaRepository<FollowupPlan, UUID
 
     List<FollowupPlan> findAllByOrderByPlanNoAsc();
 
-    List<FollowupPlan> findByStatusAndTriggerTypeOrderByPlanNoAsc(String status, String triggerType);
+    List<FollowupPlan> findByStatusAndTriggerTypeOrderByPriorityAscPlanNoAsc(String status, String triggerType);
 
     List<FollowupPlan> findByStatus(String status);
 }

@@ -51,6 +51,9 @@ export interface FollowupPlan {
   defaultAssigneeName?: string
   status: FollowupConfigStatus
   description?: string
+  departmentCodes?: string[]
+  diseaseCodes?: string[]
+  priority?: number
 }
 
 // ------------------------------------------------------------------
@@ -80,6 +83,7 @@ export interface FollowupTask {
   completedAt?: string
   createdAt: string
   planNo?: string
+  triggerType?: FollowupTriggerType
 }
 
 export interface FollowupRecord {

@@ -131,7 +131,8 @@ class FollowupConfigServiceTest {
         when(templateRepository.findByTemplateCode(TEMPLATE_CODE)).thenReturn(Optional.of(template));
 
         assertThatThrownBy(() -> service.createPlan(new FollowupDtos.PlanCreateRequest(
-                "术后随访计划", "POST_OP", TEMPLATE_CODE, "SERVICE_COMPLETED", 3, "phone", null, null)))
+                "术后随访计划", "POST_OP", TEMPLATE_CODE, "SERVICE_COMPLETED", 3, "phone", null, null,
+                null, null, null)))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("模板不属于所选随访分类");
     }
@@ -142,7 +143,8 @@ class FollowupConfigServiceTest {
         when(templateRepository.findByTemplateCode(TEMPLATE_CODE)).thenReturn(Optional.of(template(1)));
 
         assertThatThrownBy(() -> service.createPlan(new FollowupDtos.PlanCreateRequest(
-                "随访计划", CATEGORY_CODE, TEMPLATE_CODE, "UNKNOWN", 1, "phone", null, null)))
+                "随访计划", CATEGORY_CODE, TEMPLATE_CODE, "UNKNOWN", 1, "phone", null, null,
+                null, null, null)))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("不支持的随访触发类型");
     }

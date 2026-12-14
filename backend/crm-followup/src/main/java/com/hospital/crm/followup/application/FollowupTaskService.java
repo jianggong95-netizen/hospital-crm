@@ -285,11 +285,15 @@ public class FollowupTaskService {
         customerService.brief(request.customerId());
         Instant occurredAt = request.occurredAt() == null ? Instant.now() : request.occurredAt();
         List<FollowupPlan> plans = planRepository
-                .findByStatusAndTriggerTypeOrderByPlanNoAsc("active", request.triggerType());
+                .findByStatusAndTriggerTypeOrderByPriorityAscPlanNoAsc("active", request.triggerType());
         int created = 0;
         int skipped = 0;
         List<FollowupTask> tasks = new ArrayList<>();
         for (FollowupPlan plan : plans) {
+            if (!planConditionsMatch(plan, request.payload())) {
+                skipped++;
+                continue;
+            }
             if (taskRepository.existsByPlanIdAndTriggerEventKey(plan.getId(), request.eventKey())) {
                 skipped++;
                 continue;
@@ -315,6 +319,90 @@ public class FollowupTaskService {
         auditService.record("FOLLOWUP_TRIGGER", RESOURCE, request.eventKey(),
                 Map.of("triggerType", request.triggerType(), "created", created, "skipped", skipped));
         return new FollowupDtos.TriggerResult(created, skipped, toViews(tasks));
+    }
+
+    /**
+     * 方案适用条件匹配：计划的 department_codes / disease_codes 为空表示不限；
+     * 否则取事件 payload 的科室（department / departmentCode）与病种
+     * （disease / diseaseCode / diagnosis）做宽松匹配——相等、互为包含均算命中，忽略大小写，
+     * 并通过别名表把编码（ORTHO）与中文名（骨科）互通，长文本诊断按关键词命中。
+     */
+    private static boolean planConditionsMatch(FollowupPlan plan, Map<String, Object> payload) {
+        return dimensionMatch(plan.getDepartmentCodes(),
+                        payloadText(payload, "department", "departmentCode"))
+                && dimensionMatch(plan.getDiseaseCodes(),
+                        payloadText(payload, "disease", "diseaseCode", "diagnosis"));
+    }
+
+    /** 编码 → 中文别名（HIS 推送常为中文名）。 */
+    private static final Map<String, List<String>> DEPARTMENT_ALIASES = Map.of(
+            "ORTHO", List.of("骨科"),
+            "TCM", List.of("中医科", "中医"),
+            "INTERNAL", List.of("内科"),
+            "SURGERY_DEP", List.of("外科"),
+            "OBGYN", List.of("妇产科", "妇科", "产科"),
+            "PEDIATRIC", List.of("儿科"));
+
+    private static final Map<String, List<String>> DISEASE_ALIASES = Map.of(
+            "fracture_postop", List.of("骨折"),
+            "lumbar_disc", List.of("腰椎间盘突出", "腰椎间盘", "腰椎"),
+            "joint_replacement", List.of("关节置换", "置换"),
+            "spleen_deficiency", List.of("脾胃虚弱", "脾胃"),
+            "neck_stiff", List.of("颈肩腰腿痛", "颈肩", "腰腿痛"),
+            "insomnia", List.of("失眠"),
+            "hypertension", List.of("高血压", "血压"),
+            "diabetes", List.of("糖尿病", "血糖"),
+            "copd", List.of("慢阻肺", "慢性阻塞性"),
+            "osteoporosis", List.of("骨质疏松", "骨密度"));
+
+    private static boolean dimensionMatch(List<String> codes, String value) {
+        if (codes == null || codes.isEmpty()) {
+            return true;
+        }
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        String target = value.trim().toLowerCase(java.util.Locale.ROOT);
+        for (String code : codes) {
+            if (code == null || code.isBlank()) {
+                continue;
+            }
+            String item = code.trim().toLowerCase(java.util.Locale.ROOT);
+            if (item.equals(target) || target.contains(item) || item.contains(target)) {
+                return true;
+            }
+            for (String alias : aliasesFor(item)) {
+                if (target.contains(alias) || alias.contains(target)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static List<String> aliasesFor(String code) {
+        List<String> dept = DEPARTMENT_ALIASES.get(code.toUpperCase(java.util.Locale.ROOT));
+        if (dept != null) {
+            return dept.stream().map(s -> s.toLowerCase(java.util.Locale.ROOT)).toList();
+        }
+        List<String> disease = DISEASE_ALIASES.get(code);
+        if (disease != null) {
+            return disease.stream().map(s -> s.toLowerCase(java.util.Locale.ROOT)).toList();
+        }
+        return List.of();
+    }
+
+    private static String payloadText(Map<String, Object> payload, String... keys) {
+        if (payload == null) {
+            return null;
+        }
+        for (String key : keys) {
+            Object value = payload.get(key);
+            if (value != null && !String.valueOf(value).isBlank()) {
+                return String.valueOf(value);
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------

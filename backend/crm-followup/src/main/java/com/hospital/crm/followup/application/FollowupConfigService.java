@@ -184,7 +184,11 @@ public class FollowupConfigService {
         Map<String, String> categoryNames = new LinkedHashMap<>();
         categoryRepository.findAll().forEach(category ->
                 categoryNames.put(category.getCategoryCode(), category.getCategoryName()));
-        return plans.stream().map(plan -> toPlanView(plan, categoryNames)).toList();
+        return plans.stream()
+                .sorted(java.util.Comparator
+                        .comparingInt(FollowupPlan::getPriority)
+                        .thenComparing(FollowupPlan::getPlanNo))
+                .map(plan -> toPlanView(plan, categoryNames)).toList();
     }
 
     @Transactional
@@ -210,6 +214,9 @@ public class FollowupConfigService {
         plan.setChannel(request.channel());
         plan.setDefaultAssigneeId(request.defaultAssigneeId());
         plan.setDescription(request.description());
+        plan.setDepartmentCodes(request.departmentCodes());
+        plan.setDiseaseCodes(request.diseaseCodes());
+        plan.setPriority(request.priority() == null ? 0 : request.priority());
         planRepository.save(plan);
         auditService.record("FOLLOWUP_PLAN_CREATE", "CRM_FOLLOWUP_PLAN",
                 plan.getPlanNo(), Map.of("triggerType", plan.getTriggerType()));
@@ -228,6 +235,15 @@ public class FollowupConfigService {
         plan.setChannel(request.channel());
         plan.setDefaultAssigneeId(request.defaultAssigneeId());
         plan.setDescription(request.description());
+        if (request.departmentCodes() != null) {
+            plan.setDepartmentCodes(request.departmentCodes());
+        }
+        if (request.diseaseCodes() != null) {
+            plan.setDiseaseCodes(request.diseaseCodes());
+        }
+        if (request.priority() != null) {
+            plan.setPriority(request.priority());
+        }
         auditService.record("FOLLOWUP_PLAN_UPDATE", "CRM_FOLLOWUP_PLAN",
                 planNo, Map.of("triggerType", plan.getTriggerType()));
         return toPlanView(planRepository.save(plan), categoryNames());
@@ -318,7 +334,8 @@ public class FollowupConfigService {
         return new FollowupDtos.PlanView(plan.getPlanNo(), plan.getPlanName(), plan.getCategoryCode(),
                 categoryNames.get(plan.getCategoryCode()), plan.getTemplateCode(), plan.getTriggerType(),
                 plan.getOffsetDays(), plan.getChannel(), plan.getDefaultAssigneeId(), assigneeName,
-                plan.getStatus(), plan.getDescription());
+                plan.getStatus(), plan.getDescription(), plan.getDepartmentCodes(),
+                plan.getDiseaseCodes(), plan.getPriority());
     }
 
     /** 供任务服务复用：按编码读取启用中的分类。 */

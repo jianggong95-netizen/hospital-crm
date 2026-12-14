@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { fetchUsers } from '@/api/users'
 import { fetchCustomers } from '@/api/customers'
+import { fetchPatient360 } from '@/api/patient360'
 import {
   assignFollowupTask,
   cancelFollowupTask,
@@ -31,6 +32,7 @@ import {
   updateFollowupTemplate
 } from '@/api/followup'
 import type { CustomerSummary } from '@/types/customer'
+import type { Patient360View } from '@/types/patient360'
 import type { UserResponse } from '@/types/system'
 import type {
   FollowupCategory,
@@ -345,13 +347,100 @@ const detail = ref<FollowupTaskDetail | null>(null)
 const answerForm = reactive<Record<string, string>>({})
 const recordForm = reactive({ resultCode: 'DONE', remark: '' })
 
+// 完成时同时安排下次回访
+const scheduleNext = ref(false)
+const nextForm = reactive({
+  categoryCode: '',
+  templateCode: '',
+  channel: 'phone' as FollowupChannel,
+  plannedAt: ''
+})
+
+const nextTemplateOptions = computed(() =>
+  templates.value.filter(item => !nextForm.categoryCode || item.categoryCode === nextForm.categoryCode)
+)
+
+function resetNextForm() {
+  scheduleNext.value = false
+  nextForm.categoryCode = ''
+  nextForm.templateCode = ''
+  nextForm.channel = 'phone'
+  nextForm.plannedAt = ''
+}
+
 async function openDetail(row: FollowupTask) {
   const result = await fetchFollowupTaskDetail(row.id)
   detail.value = result
   Object.keys(answerForm).forEach(key => delete answerForm[key])
   recordForm.resultCode = 'DONE'
   recordForm.remark = ''
+  resetNextForm()
   detailVisible.value = true
+}
+
+// ------------------------------------------------------------------
+// 患者 360 抽屉（任务详情调阅）
+// ------------------------------------------------------------------
+const genderLabels: Record<string, string> = { unknown: '未知', male: '男', female: '女' }
+const customerSourceLabels: Record<string, string> = {
+  manual: '手工建档',
+  outpatient: '门诊',
+  inpatient: '住院',
+  physical: '体检',
+  online: '线上渠道',
+  referral: '转介绍',
+  activity: '活动'
+}
+
+const p360Visible = ref(false)
+const p360Loading = ref(false)
+const p360Error = ref('')
+const p360View = ref<Patient360View | null>(null)
+const p360Tasks = ref<FollowupTask[]>([])
+
+// 360 数据若自带 followupTasks 则优先使用，否则用单独查询的最近 5 条
+const p360FollowupTasks = computed<FollowupTask[]>(() => {
+  const raw = p360View.value as unknown as { followupTasks?: FollowupTask[] } | null
+  if (raw?.followupTasks?.length) return raw.followupTasks
+  return p360Tasks.value
+})
+
+const p360HasHis = computed(() =>
+  p360View.value?.his.dataStatus === 'LIVE' || p360View.value?.his.dataStatus === 'STALE'
+)
+
+function calcAge(birthDate?: string): string {
+  if (!birthDate) return '—'
+  const birth = new Date(birthDate)
+  if (Number.isNaN(birth.getTime())) return '—'
+  const now = new Date()
+  let age = now.getFullYear() - birth.getFullYear()
+  if (now.getMonth() < birth.getMonth() || (now.getMonth() === birth.getMonth() && now.getDate() < birth.getDate())) {
+    age -= 1
+  }
+  return age >= 0 ? `${age} 岁` : '—'
+}
+
+async function openPatient360() {
+  if (!detail.value) return
+  const customerId = detail.value.task.customerId
+  p360Visible.value = true
+  p360Loading.value = true
+  p360Error.value = ''
+  p360View.value = null
+  p360Tasks.value = []
+  try {
+    const [view, taskPage] = await Promise.all([
+      fetchPatient360(customerId, { visitPage: 1, visitPageSize: 5 }),
+      fetchFollowupTasks({ customerId, page: 1, pageSize: 5 })
+    ])
+    p360View.value = view
+    p360Tasks.value = taskPage.items
+  } catch (error) {
+    p360Error.value = (error as Error).message || '加载患者 360 失败'
+  } finally {
+    p360Loading.value = false
+  }
 }
 
 function questionOptions(question: Record<string, unknown>): string[] {
@@ -361,17 +450,42 @@ function questionOptions(question: Record<string, unknown>): string[] {
 
 async function submitRecord() {
   if (!detail.value) return
+  const task = detail.value.task
+  const shouldSchedule = scheduleNext.value
   try {
-    await submitFollowupRecord(detail.value.task.id, {
+    await submitFollowupRecord(task.id, {
       answers: { ...answerForm },
       resultCode: recordForm.resultCode,
       remark: recordForm.remark || undefined
     })
     ElMessage.success('随访结果已提交')
+    if (shouldSchedule) {
+      await createNextVisitTask(task)
+    }
     detailVisible.value = false
     await Promise.all([loadTasks(), loadEscalations()])
   } catch (error) {
     ElMessage.error((error as Error).message || '提交失败')
+  }
+}
+
+// 下次回访创建失败不回滚随访结果提交，仅提示
+async function createNextVisitTask(task: FollowupTask) {
+  if (!nextForm.categoryCode || !nextForm.plannedAt) {
+    ElMessage.warning('下次回访信息不完整（回访分类与计划时间必填），本次未创建下次回访')
+    return
+  }
+  try {
+    await createFollowupTask({
+      customerId: task.customerId,
+      categoryCode: nextForm.categoryCode,
+      templateCode: nextForm.templateCode || undefined,
+      channel: nextForm.channel,
+      plannedAt: new Date(nextForm.plannedAt).toISOString()
+    })
+    ElMessage.success('下次回访已创建')
+  } catch (error) {
+    ElMessage.warning(`随访结果已提交，但下次回访创建失败：${(error as Error).message || '未知错误'}`)
   }
 }
 
@@ -430,6 +544,51 @@ async function handleCancel(row: FollowupTask) {
 // ------------------------------------------------------------------
 // 计划
 // ------------------------------------------------------------------
+const departmentOptions = [
+  { value: 'ORTHO', label: '骨科' },
+  { value: 'TCM', label: '中医科' },
+  { value: 'INTERNAL', label: '内科' },
+  { value: 'SURGERY_DEP', label: '外科' },
+  { value: 'OBGYN', label: '妇产科' },
+  { value: 'PEDIATRIC', label: '儿科' }
+]
+
+const diseaseOptions = [
+  { value: 'fracture_postop', label: '骨折术后' },
+  { value: 'lumbar_disc', label: '腰椎间盘突出' },
+  { value: 'joint_replacement', label: '关节置换' },
+  { value: 'spleen_deficiency', label: '脾胃虚弱' },
+  { value: 'neck_stiff', label: '颈肩腰腿痛' },
+  { value: 'insomnia', label: '失眠调理' },
+  { value: 'hypertension', label: '高血压' },
+  { value: 'diabetes', label: '糖尿病' },
+  { value: 'copd', label: '慢阻肺' },
+  { value: 'osteoporosis', label: '骨质疏松' }
+]
+
+const departmentLabelMap: Record<string, string> = Object.fromEntries(departmentOptions.map(o => [o.value, o.label]))
+const diseaseLabelMap: Record<string, string> = Object.fromEntries(diseaseOptions.map(o => [o.value, o.label]))
+
+function departmentLabel(code: string) {
+  return departmentLabelMap[code] || code
+}
+
+function diseaseLabel(code: string) {
+  return diseaseLabelMap[code] || code
+}
+
+// 计划按回访板块本地筛选
+const planVisitTypeFilter = ref('')
+const filteredPlans = computed(() => {
+  if (!planVisitTypeFilter.value) return plans.value
+  const codes = new Set(
+    categories.value
+      .filter(item => (item.visitType || 'OUTPATIENT') === planVisitTypeFilter.value)
+      .map(item => item.categoryCode)
+  )
+  return plans.value.filter(item => codes.has(item.categoryCode))
+})
+
 const planVisible = ref(false)
 const planForm = reactive({
   planNo: '',
@@ -440,7 +599,10 @@ const planForm = reactive({
   offsetDays: 1,
   channel: 'phone',
   defaultAssigneeId: '',
-  description: ''
+  description: '',
+  departmentCodes: [] as string[],
+  diseaseCodes: [] as string[],
+  priority: 5
 })
 
 function openPlanDialog(row?: FollowupPlan) {
@@ -453,6 +615,9 @@ function openPlanDialog(row?: FollowupPlan) {
   planForm.channel = row?.channel || 'phone'
   planForm.defaultAssigneeId = row?.defaultAssigneeId || ''
   planForm.description = row?.description || ''
+  planForm.departmentCodes = row?.departmentCodes ? [...row.departmentCodes] : []
+  planForm.diseaseCodes = row?.diseaseCodes ? [...row.diseaseCodes] : []
+  planForm.priority = row?.priority ?? 5
   planVisible.value = true
 }
 
@@ -465,7 +630,10 @@ async function submitPlan() {
     offsetDays: planForm.offsetDays,
     channel: planForm.channel as FollowupChannel,
     defaultAssigneeId: planForm.defaultAssigneeId || undefined,
-    description: planForm.description || undefined
+    description: planForm.description || undefined,
+    departmentCodes: planForm.departmentCodes,
+    diseaseCodes: planForm.diseaseCodes,
+    priority: planForm.priority
   }
   try {
     if (planForm.planNo) {
@@ -883,13 +1051,38 @@ onMounted(async () => {
       <!-- 计划 -->
       <el-tab-pane label="随访计划" name="plans">
         <div class="toolbar">
+          <el-select v-model="planVisitTypeFilter" placeholder="全部板块" clearable style="width: 150px">
+            <el-option v-for="type in visitTypeOrder" :key="type" :label="visitTypeLabels[type]" :value="type" />
+          </el-select>
           <el-button type="primary" @click="reloadPlans">刷新</el-button>
           <el-button v-if="canManage" @click="openPlanDialog()">新建计划</el-button>
         </div>
-        <el-table :data="plans" border stripe>
+        <el-table :data="filteredPlans" border stripe empty-text="暂无随访计划">
           <el-table-column prop="planNo" label="计划号" width="110" />
           <el-table-column prop="planName" label="计划名称" min-width="160" />
           <el-table-column prop="categoryName" label="分类" width="110" />
+          <el-table-column label="适用条件" min-width="200">
+            <template #default="{ row }">
+              <template v-if="row.departmentCodes?.length || row.diseaseCodes?.length">
+                <el-tag
+                  v-for="code in row.departmentCodes || []"
+                  :key="`dept-${code}`"
+                  size="small"
+                  effect="plain"
+                  class="cond-tag"
+                >{{ departmentLabel(code) }}</el-tag>
+                <el-tag
+                  v-for="code in row.diseaseCodes || []"
+                  :key="`disease-${code}`"
+                  size="small"
+                  type="success"
+                  effect="plain"
+                  class="cond-tag"
+                >{{ diseaseLabel(code) }}</el-tag>
+              </template>
+              <span v-else class="hint">通用</span>
+            </template>
+          </el-table-column>
           <el-table-column label="触发事件" width="110">
             <template #default="{ row }">{{ triggerLabels[row.triggerType] || row.triggerType }}</template>
           </el-table-column>
@@ -1136,13 +1329,20 @@ onMounted(async () => {
       <template v-if="detail">
         <el-descriptions :column="3" border>
           <el-descriptions-item label="任务号">{{ detail.task.taskNo }}</el-descriptions-item>
-          <el-descriptions-item label="客户">{{ detail.task.customerName || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="客户">
+            {{ detail.task.customerName || '—' }}
+            <el-button link type="primary" class="p360-link" @click="openPatient360">查看患者360</el-button>
+          </el-descriptions-item>
           <el-descriptions-item label="分类">{{ detail.task.categoryName || detail.task.categoryCode }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ statusLabels[detail.task.status] }}</el-descriptions-item>
           <el-descriptions-item label="风险">
             {{ detail.task.riskLevel ? riskLabels[detail.task.riskLevel] : '—' }}
           </el-descriptions-item>
           <el-descriptions-item label="随访人">{{ detail.task.assigneeName || '未分配' }}</el-descriptions-item>
+          <el-descriptions-item label="来源计划">{{ detail.task.planNo || '手工创建' }}</el-descriptions-item>
+          <el-descriptions-item v-if="detail.task.triggerType" label="触发类型">
+            {{ triggerLabels[detail.task.triggerType] || detail.task.triggerType }}
+          </el-descriptions-item>
         </el-descriptions>
 
         <div v-if="detail.questions.length" class="answer-block">
@@ -1162,6 +1362,45 @@ onMounted(async () => {
             type="primary"
             @click="submitRecord"
           >提交随访结果</el-button>
+
+          <div v-if="canWrite && ['PENDING', 'IN_PROGRESS'].includes(detail.task.status)" class="next-visit-block">
+            <el-switch v-model="scheduleNext" active-text="同时安排下次回访" />
+            <el-form v-if="scheduleNext" label-width="90px" class="next-visit-form">
+              <el-form-item label="回访分类" required>
+                <el-select v-model="nextForm.categoryCode" placeholder="选择下次回访的分类" style="width: 100%">
+                  <el-option-group v-for="group in groupedCategories" :key="group.label" :label="group.label">
+                    <el-option
+                      v-for="item in group.options"
+                      :key="item.categoryCode"
+                      :label="item.categoryName"
+                      :value="item.categoryCode"
+                    />
+                  </el-option-group>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="随访模板">
+                <el-select v-model="nextForm.templateCode" clearable placeholder="可选，按分类过滤" style="width: 100%">
+                  <el-option
+                    v-for="item in nextTemplateOptions"
+                    :key="item.templateCode"
+                    :label="item.templateName"
+                    :value="item.templateCode"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="随访渠道">
+                <el-select v-model="nextForm.channel" style="width: 100%">
+                  <el-option label="电话" value="phone" />
+                  <el-option label="短信" value="sms" />
+                  <el-option label="H5" value="h5" />
+                  <el-option label="小程序" value="mini_program" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="计划时间" required>
+                <el-date-picker v-model="nextForm.plannedAt" type="datetime" placeholder="下次回访时间" style="width: 100%" />
+              </el-form-item>
+            </el-form>
+          </div>
         </div>
 
         <div v-if="detail.records.length" class="record-block">
@@ -1183,6 +1422,72 @@ onMounted(async () => {
         </div>
       </template>
     </el-dialog>
+
+    <!-- 患者 360 抽屉 -->
+    <el-drawer v-model="p360Visible" title="患者 360 视图" size="60%">
+      <div v-loading="p360Loading" class="p360-drawer-body">
+        <el-alert v-if="p360Error" :title="p360Error" type="error" :closable="false" show-icon />
+        <template v-else-if="p360View">
+          <h4 class="p360-section-title">客户档案</h4>
+          <el-descriptions :column="2" size="small" border>
+            <el-descriptions-item label="姓名">{{ p360View.customer.name || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="客户号">{{ p360View.customer.customerNo }}</el-descriptions-item>
+            <el-descriptions-item label="性别">
+              {{ genderLabels[p360View.customer.gender] || p360View.customer.gender || '—' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="年龄">{{ calcAge(p360View.customer.birthDate) }}</el-descriptions-item>
+            <el-descriptions-item label="手机号">
+              {{ p360View.sensitiveVisible ? (p360View.customer.phone || '—') : (p360View.customer.phoneMasked || '—') }}
+            </el-descriptions-item>
+            <el-descriptions-item label="来源">
+              {{ customerSourceLabels[p360View.customer.sourceCode || ''] || p360View.customer.sourceCode || '—' }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <h4 class="p360-section-title">客户标签</h4>
+          <div v-if="p360View.customer.tags?.length" class="p360-tags">
+            <el-tag v-for="tag in p360View.customer.tags" :key="tag.id" size="small" effect="plain">
+              {{ tag.tagName }}
+            </el-tag>
+          </div>
+          <span v-else class="hint">暂无标签</span>
+
+          <h4 class="p360-section-title">近期就诊</h4>
+          <el-table
+            v-if="p360HasHis"
+            :data="p360View.his.visits?.items || []"
+            size="small"
+            border
+            empty-text="暂无就诊记录"
+          >
+            <el-table-column label="就诊时间" width="150">
+              <template #default="{ row }">{{ formatTime(row.visitTime) }}</template>
+            </el-table-column>
+            <el-table-column prop="department" label="科室" width="110" />
+            <el-table-column prop="doctor" label="医生" width="100" />
+            <el-table-column prop="diagnosis" label="诊断" min-width="160" show-overflow-tooltip />
+          </el-table>
+          <span v-else class="hint">{{ p360View.his.message || 'HIS 就诊数据暂不可用' }}</span>
+
+          <h4 class="p360-section-title">历史随访任务（最近 5 条）</h4>
+          <el-table :data="p360FollowupTasks" size="small" border empty-text="暂无随访任务">
+            <el-table-column prop="taskNo" label="任务号" width="120" />
+            <el-table-column label="分类" min-width="110">
+              <template #default="{ row }">{{ row.categoryName || row.categoryCode }}</template>
+            </el-table-column>
+            <el-table-column label="计划时间" width="140">
+              <template #default="{ row }">{{ formatTime(row.plannedAt) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="statusTag(row.status)" size="small">{{ statusLabels[row.status] || row.status }}</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
+        <el-empty v-else-if="!p360Loading" description="暂无患者 360 数据" />
+      </div>
+    </el-drawer>
 
     <!-- 处置 -->
     <el-dialog v-model="resolveVisible" title="处置人工队列任务" width="460px">
@@ -1226,6 +1531,39 @@ onMounted(async () => {
           <el-select v-model="planForm.defaultAssigneeId" clearable style="width: 100%">
             <el-option v-for="item in users" :key="item.id" :label="item.displayName || item.username" :value="item.id" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="适用科室">
+          <el-select
+            v-model="planForm.departmentCodes"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="留空表示通用（不限科室）"
+            style="width: 100%"
+          >
+            <el-option v-for="item in departmentOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="适用病种">
+          <el-select
+            v-model="planForm.diseaseCodes"
+            multiple
+            filterable
+            allow-create
+            default-first-option
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="留空表示通用（不限病种）"
+            style="width: 100%"
+          >
+            <el-option v-for="item in diseaseOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-input-number v-model="planForm.priority" :min="0" :max="99" style="width: 100%" />
         </el-form-item>
         <el-form-item label="说明">
           <el-input v-model="planForm.description" type="textarea" :rows="2" />
@@ -1455,5 +1793,44 @@ h4 {
 .visit-card-rate {
   color: var(--el-color-success);
   font-weight: 600;
+}
+
+.p360-link {
+  margin-left: 8px;
+}
+
+.next-visit-block {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 8px;
+}
+
+.next-visit-form {
+  margin-top: 14px;
+}
+
+.cond-tag {
+  margin: 2px 4px 2px 0;
+}
+
+.p360-drawer-body {
+  min-height: 240px;
+}
+
+.p360-section-title {
+  margin: 18px 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.p360-section-title:first-child {
+  margin-top: 0;
+}
+
+.p360-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 </style>

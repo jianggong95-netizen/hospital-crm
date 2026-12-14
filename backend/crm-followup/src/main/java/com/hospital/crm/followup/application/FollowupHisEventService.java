@@ -175,7 +175,8 @@ public class FollowupHisEventService {
 
         event.setCustomerId(customerId);
         FollowupDtos.TriggerResult result = taskService.trigger(new FollowupDtos.TriggerRequest(
-                request.eventType(), request.eventKey(), customerId, event.getOccurredAt()));
+                request.eventType(), request.eventKey(), customerId, event.getOccurredAt(),
+                event.getPayload()));
         event.setStatus("PROCESSED");
         event.setCreatedTasks(result.created());
         event.setSkippedTasks(result.skipped());
